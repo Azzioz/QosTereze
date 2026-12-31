@@ -189,11 +189,30 @@ jobs:
       with:
         path: C:\vcpkg\installed
         key: ${{ steps.native.outputs.cache-primary-key }}
-    - name: Build Windows x64
+    - name: Build Windows x64 Rust libraries
       shell: bash
       run: |
         set -eo pipefail
-        python -u build.py --portable --flutter --skip-portable-pack --hwcodec --vram 2>&1 | tee build.log
+        features=$(python build.py --portable --flutter --skip-portable-pack --hwcodec --vram --print-features)
+        cargo build --locked --release -p dylib_virtual_display 2>&1 | tee build.log
+        cargo build --locked --release --lib --features "$features" 2>&1 | tee -a build.log
+        ls -lh target/release/*.dll | tee -a build.log
+        test -f target/release/librustdesk.dll
+        test -f target/release/dylib_virtual_display.dll
+    - name: Build Flutter runner
+      working-directory: flutter
+      shell: bash
+      run: |
+        set -eo pipefail
+        flutter build windows --release 2>&1 | tee ../flutter.log
+    - name: Assemble Windows bundle
+      shell: pwsh
+      run: |
+        $out = "flutter/build/windows/x64/runner/Release"
+        if (!(Test-Path "$out/rustdesk.exe")) {
+          throw "Missing runner at $out"
+        }
+        Copy-Item target/release/dylib_virtual_display.dll $out -Force
     - name: Validate x64 executables and package
       run: python tools/qostereze_windows.py --package-only
     - name: Test Windows client
@@ -207,9 +226,12 @@ jobs:
       if: always()
       shell: bash
       run: |
-        for log in build.log tests.log; do
+        for log in build.log flutter.log tests.log; do
           if test -f "$log"; then
-            grep -Ei 'error(:| |\[)|FAILED|test result:|panicked at|fatal |exception:' "$log" | head -20 | cut -c1-450 | while read -r line; do
+            if [[ "${{ job.status }}" == "failure" ]]; then
+              tail -12 "$log" | cut -c1-350 | while read -r line; do echo "::notice::$line"; done
+            fi
+            grep -Ei '(^| )error(:| |\[)|FAILED|test result:|panicked at|fatal |exception:' "$log" | head -20 | cut -c1-450 | while read -r line; do
               echo "::notice::$line"
             done || true
           fi
