@@ -156,7 +156,14 @@ jobs:
         vcpkgDirectory: C:\vcpkg
         vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
         doNotCache: true
+    - name: Restore native dependencies
+      id: native
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: C:\vcpkg\installed
+        key: qos-x64-${{ env.VCPKG_COMMIT_ID }}-${{ hashFiles('vcpkg.json', 'res/vcpkg/**') }}
     - name: Install vcpkg dependencies
+      if: steps.native.outputs.cache-hit != 'true'
       env:
         VCPKG_BINARY_SOURCES: clear
         VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static
@@ -176,8 +183,37 @@ jobs:
         fi
         head -n 100 "${VCPKG_ROOT}/buildtrees/ffmpeg/build-x64-windows-static-rel-out.log" || true
       shell: bash
-    - name: Build and test QosTereze x64
-      run: python tools/qostereze_windows.py
+    - name: Save native dependencies
+      if: steps.native.outputs.cache-hit != 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: C:\vcpkg\installed
+        key: ${{ steps.native.outputs.cache-primary-key }}
+    - name: Build Windows x64
+      shell: bash
+      run: |
+        set -eo pipefail
+        python -u build.py --portable --flutter --skip-portable-pack --hwcodec --vram 2>&1 | tee build.log
+    - name: Validate x64 executables and package
+      run: python tools/qostereze_windows.py --package-only
+    - name: Test Windows client
+      shell: bash
+      run: |
+        set -eo pipefail
+        features=$(python build.py --portable --flutter --skip-portable-pack --hwcodec --vram --print-features)
+        cargo test --locked --release --lib --features "$features" 2>&1 | tee tests.log
+        cargo test --locked --release -p base 2>&1 | tee -a tests.log
+    - name: Report compiler and test results
+      if: always()
+      shell: bash
+      run: |
+        for log in build.log tests.log; do
+          if test -f "$log"; then
+            grep -Ei 'error(:| |\[)|FAILED|test result:|panicked at|fatal |exception:' "$log" | head -20 | cut -c1-450 | while read -r line; do
+              echo "::notice::$line"
+            done || true
+          fi
+        done
     - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
       with:
         name: QosTereze-Windows-x64
