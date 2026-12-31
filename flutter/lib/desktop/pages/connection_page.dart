@@ -382,8 +382,10 @@ class _ConnectionPageState extends State<ConnectionPage>
       width: 320 + 20 * 2,
       padding: const EdgeInsets.fromLTRB(20, 24, 20, 22),
       decoration: BoxDecoration(
-          borderRadius: const BorderRadius.all(Radius.circular(13)),
-          border: Border.all(color: Theme.of(context).colorScheme.background)),
+        color: const Color(0xff079990).withOpacity(0.06),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: const Color(0x55079990)),
+      ),
       child: Ink(
         child: Column(
           children: [
@@ -554,12 +556,19 @@ class _ConnectionPageState extends State<ConnectionPage>
               padding: const EdgeInsets.only(top: 13.0),
               child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
                 SizedBox(
-                  height: 28.0,
-                  child: ElevatedButton(
-                    onPressed: () {
-                      onConnect();
-                    },
-                    child: Text(translate("Connect")),
+                  height: 36,
+                  child: ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xff056a73),
+                      foregroundColor: Colors.white,
+                      elevation: 0,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    onPressed: () => onConnect(),
+                    icon: const Icon(Icons.lock_outline, size: 16),
+                    label: Text(translate("Connect")),
                   ),
                 ),
                 const SizedBox(width: 8),

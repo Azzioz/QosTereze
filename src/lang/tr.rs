@@ -3,11 +3,11 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
     [
         ("Status", "Durum"),
         ("Your Desktop", "Sizin Masaüstünüz"),
-        ("desk_tip", "Masaüstünüze bu ID ve parola ile erişilebilir"),
+        ("desk_tip", "Kimliğinizi paylaşın. Her bağlantı şifrelenir ve yalnızca onayınızla başlar."),
         ("Password", "Parola"),
         ("Ready", "Hazır"),
         ("Established", "Bağlantı sağlandı"),
-        ("connecting_status", "Bağlanılıyor "),
+        ("connecting_status", "Ağa bağlanılıyor…"),
         ("Enable service", "Servisi aktif et"),
         ("Start service", "Servisi başlat"),
         ("Service is running", "Servis çalışıyor"),

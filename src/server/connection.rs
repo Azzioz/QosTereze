@@ -35,7 +35,7 @@ use hbb_common::{
     },
     futures::{SinkExt, StreamExt},
     get_time, get_version_number,
-    password_security::{self as password, ApproveMode},
+    password_security as password,
     sha2::{Digest, Sha256},
     sleep, timeout,
     tokio::{
@@ -398,6 +398,7 @@ pub struct Connection<'a> {
     port_forward_mux: Option<super::port_forward_mux::PortForwardMux>,
     port_forward_address: String,
     tx_to_cm: mpsc::UnboundedSender<ipc::Data>,
+    consent: base::consent::Consent,
     authorized: bool,
     // The place among the unauthorized connections; given back at authorization.
     unauthorized_id: Option<UnauthorizedID>,
@@ -647,6 +648,7 @@ impl Connection<'_> {
             port_forward_mux: None,
             port_forward_address: "".to_owned(),
             tx_to_cm,
+            consent: Default::default(),
             authorized: false,
             unauthorized_id: Some(unauthorized),
             keyboard: Self::permission(keys::OPTION_ENABLE_KEYBOARD, &control_permissions),
@@ -815,9 +817,11 @@ impl Connection<'_> {
                 Some(data) = rx_from_cm.recv() => {
                     match data {
                         ipc::Data::Authorize => {
+                            if !conn.consent.local_accept() {
+                                continue;
+                            }
                             conn.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::Click);
                             conn.trusted_device = None;
-                            conn.require_2fa.take();
                             if !conn.send_logon_response_and_keep_alive().await {
                                 break;
                             }
@@ -1997,10 +2001,13 @@ impl Connection<'_> {
     // Returns whether this connection should be kept alive.
     // `true` does not necessarily mean authorization succeeded (e.g. REQUIRE_2FA case).
     async fn send_logon_response_and_keep_alive(&mut self) -> bool {
+        if !self.consent.permits(self.stream.is_secured()) {
+            return false;
+        }
         if self.authorized {
             return true;
         }
-        if self.require_2fa.is_some() && !self.is_recent_session(true) && !self.from_switch {
+        if self.require_2fa.is_some() {
             self.require_2fa.as_ref().map(|totp| {
                 let bot = crate::auth_2fa::TelegramBot::get();
                 let bot = match bot {
@@ -3161,14 +3168,10 @@ impl Connection<'_> {
                     }
                     self.terminal_service_id = terminal.service_id;
                 }
-                Some(login_request::Union::PortForward(mut pf)) => {
-                    if !Self::permission(keys::OPTION_ENABLE_TUNNEL, &self.control_permissions) {
-                        self.send_login_error("No permission of IP tunneling").await;
-                        sleep(1.).await;
-                        return false;
-                    }
-                    let (addr, _is_rdp) = Self::normalize_port_forward_target(&mut pf);
-                    self.port_forward_address = addr;
+                Some(login_request::Union::PortForward(_)) => {
+                    // Legacy forwarding switches to raw TCP and drops the stream key.
+                    self.send_login_error_before_close("No permission of IP tunneling").await;
+                    return false;
                 }
                 _ => {
                     if !self.check_privacy_mode_on().await {
@@ -3214,86 +3217,27 @@ impl Connection<'_> {
                 self.try_start_cm_ipc();
             }
 
-            // https://github.com/rustdesk/rustdesk-server-pro/discussions/646
-            // `is_logon` is used to check login with `OPTION_ALLOW_LOGON_SCREEN_PASSWORD` == "Y".
-            // `is_logon_ui()` is a fallback for logon UI detection on Windows.
-            #[cfg(target_os = "windows")]
-            let is_logon = || {
-                crate::platform::is_prelogin() || crate::platform::is_locked() || {
-                    match crate::platform::is_logon_ui() {
-                        Ok(result) => result,
-                        Err(e) => {
-                            log::error!("Failed to detect logon UI: {:?}", e);
-                            false
-                        }
-                    }
-                }
-            };
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            let is_logon = || crate::platform::is_prelogin() || crate::platform::is_locked();
-            #[cfg(any(target_os = "android", target_os = "ios"))]
-            let is_logon = || crate::platform::is_prelogin();
-
-            let allow_logon_screen_password =
-                crate::get_builtin_option(keys::OPTION_ALLOW_LOGON_SCREEN_PASSWORD) == "Y"
-                    && is_logon();
-
-            if (password::approve_mode() == ApproveMode::Click && !allow_logon_screen_password)
-                || password::approve_mode() == ApproveMode::Both && !password::has_valid_password()
-            {
-                #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                if should_use_terminal_os_login_scope(self.terminal, &lr.os_login.username) {
-                    if let Some(keep_alive) = self.prepare_terminal_login_for_authorization().await
-                    {
-                        return keep_alive;
-                    }
-                }
-                self.try_start_cm(lr.my_id, lr.my_name, false);
-                if hbb_common::get_version_number(&lr.version)
-                    >= hbb_common::get_version_number("1.2.0")
+            // Never replace a pending prompt with another login on the same stream.
+            if !self.consent.request() {
+                return false;
+            }
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if should_use_terminal_os_login_scope(self.terminal, &lr.os_login.username) {
+                if let Some(keep_alive) = self.prepare_terminal_login_for_authorization().await
                 {
-                    self.send_login_error(crate::client::LOGIN_MSG_NO_PASSWORD_ACCESS)
-                        .await;
-                }
-                return true;
-            } else if self.is_recent_session(false) {
-                if !self.send_logon_response_and_keep_alive().await {
-                    return false;
-                }
-                self.try_start_cm(lr.my_id.clone(), lr.my_name.clone(), self.authorized);
-            } else if lr.password.is_empty() {
-                #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                if should_use_terminal_os_login_scope(self.terminal, &lr.os_login.username) {
-                    if let Some(keep_alive) = self.prepare_terminal_login_for_authorization().await
-                    {
-                        return keep_alive;
-                    }
-                }
-                self.try_start_cm(lr.my_id, lr.my_name, false);
-            } else {
-                let (failure, res) = self.check_failure(0).await;
-                if !res {
-                    return true;
-                }
-                if !self.validate_password(allow_logon_screen_password) {
-                    self.update_failure_with_scope(failure, false, 0, FailureScope::Default);
-                    self.check_update_temporary_password(false);
-                    self.send_login_error(crate::client::LOGIN_MSG_PASSWORD_WRONG)
-                        .await;
-                    self.try_start_cm(lr.my_id, lr.my_name, false);
-                } else {
-                    self.update_failure_with_scope(failure, true, 0, FailureScope::Default);
-                    if !self.begin_trusted_device().await {
-                        return false;
-                    }
-                    if !self.send_logon_response_and_keep_alive().await {
-                        return false;
-                    }
-                    self.try_start_cm(lr.my_id, lr.my_name, self.authorized);
+                    return keep_alive;
                 }
             }
+            self.try_start_cm(lr.my_id, lr.my_name, false);
+            if hbb_common::get_version_number(&lr.version)
+                >= hbb_common::get_version_number("1.2.0")
+            {
+                self.send_login_error(crate::client::LOGIN_MSG_NO_PASSWORD_ACCESS)
+                    .await;
+            }
+            return true;
         } else if let Some(message::Union::Auth2fa(tfa)) = msg.union {
-            // A 2FA response may arrive after click authorization has completed.
+            // Only accept the second factor after local consent.
             // Ignore it unless this connection is still waiting for the response.
             if !self.awaiting_2fa {
                 return true;
@@ -3370,19 +3314,12 @@ impl Connection<'_> {
                             if !self.check_id_whitelist().await {
                                 return false;
                             }
-                            self.from_switch = true;
-                            self.trusted_device = None;
-                            self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::SwitchSides);
-                            if !self.send_logon_response_and_keep_alive().await {
+                            // A side switch is a new incoming session too.
+                            if !self.consent.request() {
                                 return false;
                             }
-                            self.try_start_cm(
-                                lr.my_id.clone(),
-                                lr.my_name.clone(),
-                                self.authorized,
-                            );
-                            #[cfg(not(any(target_os = "android", target_os = "ios")))]
                             self.try_start_cm_ipc();
+                            self.try_start_cm(lr.my_id, lr.my_name, false);
                         }
                     }
                 }

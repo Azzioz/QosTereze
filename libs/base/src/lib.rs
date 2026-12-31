@@ -1,4 +1,5 @@
 pub mod config;
+pub mod consent;
 pub mod fs;
 pub mod keyboard;
 pub mod platform;

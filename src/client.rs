@@ -387,6 +387,9 @@ impl Client {
         ),
         (i32, String),
     )> {
+        if matches!(conn_type, ConnType::PORT_FORWARD | ConnType::RDP) {
+            bail!("No permission of IP tunneling");
+        }
         debug_assert!(peer == interface.get_id());
         interface.update_direct(None);
         interface.update_received(false);
@@ -400,6 +403,10 @@ impl Client {
                 }
             }
             Ok(x) => {
+                let (stream, _, identity, _, _) = &x.0;
+                if !base::consent::verified_peer(stream.is_secured(), identity.is_some()) {
+                    bail!("Encrypted connection with verified identity required");
+                }
                 // Set x.2 to true only in the connect() function to indicate that direct_failures needs to be updated; everywhere else it should be set to false.
                 if x.2 {
                     let direct_failures = interface.get_lch().read().unwrap().direct_failures;

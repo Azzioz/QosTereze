@@ -236,6 +236,10 @@ pub async fn create_tcp_connection(
         }
     }
 
+    if !stream.is_secured() {
+        bail!("Encrypted connection required");
+    }
+
     #[cfg(target_os = "macos")]
     {
         use std::process::Command;

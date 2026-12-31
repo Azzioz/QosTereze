@@ -129,6 +129,16 @@ pub fn init_sodium() {
 }
 
 pub fn global_init() -> bool {
+    *config::APP_NAME.write().unwrap() = "QosTereze".to_owned();
+    {
+        let mut settings = config::OVERWRITE_SETTINGS.write().unwrap();
+        settings.insert(keys::OPTION_APPROVE_MODE.to_owned(), "click".to_owned());
+        settings.insert(keys::OPTION_ENABLE_TUNNEL.to_owned(), "N".to_owned());
+    }
+    config::BUILTIN_SETTINGS
+        .write()
+        .unwrap()
+        .insert(keys::OPTION_HIDE_TCP_TUNNELING_MENU.to_owned(), "Y".to_owned());
     init_sodium();
     #[cfg(all(target_os = "linux", feature = "drm"))]
     crate::platform::linux::dispatch_wayland_display_probe();
